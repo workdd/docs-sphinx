@@ -30,6 +30,26 @@ export function grounded(evidence, text) {
   return total > 0 && hit / total >= 0.7;
 }
 
+// 문서를 문장 단위로 나눈다 (근거 문장 바로잡기용)
+function sentencesOf(text) {
+  return String(text).split(/(?<=[.!?。])\s+|\n+/).map((x) => x.trim()).filter((x) => x.length >= 10 && x.length <= 400);
+}
+
+// 모델이 근거 문장을 조금 바꿔 옮긴 경우, 문서에서 가장 비슷한 실제 문장으로 바꾼다. 비슷한 문장이 없으면 null
+export function repairEvidence(evidence, sentences) {
+  const e = norm(evidence);
+  if (e.length < 8) return null;
+  const grams = [];
+  for (let i = 0; i + 4 <= e.length; i += 2) grams.push(e.slice(i, i + 4));
+  let best = null, bestScore = 0;
+  for (const s of sentences) {
+    const n = norm(s);
+    const hit = grams.filter((g) => n.includes(g)).length / grams.length;
+    if (hit > bestScore) { best = s; bestScore = hit; }
+  }
+  return bestScore >= 0.35 ? best : null;
+}
+
 /**
  * @param {{ llm: { url: string, model: string, extraBody?: object, headers?: object, timeoutMs?: number },
  *           locale?: "ko", fetch?: typeof fetch }} options
@@ -65,23 +85,37 @@ export function createSphinx({ llm, locale = "ko", focus = "", fetch: fetchFn } 
     const sys = P.generate.replace("{SECTION_RULE}", bySection ? P.sectionRule : P.wholeRule);
 
     // 질문 생성은 JSON 대신 줄 단위 형식으로 받는다. 근거 문장을 옮기다 문서 속 큰따옴표가 JSON 을 깨뜨리기 때문이다
-    let gen = null;
-    for (let attempt = 0; attempt < 2 && !gen; attempt++) {
-      const raw = await chat(sys, P.generateUser(title, docText, bySection ? n : n + 1), { temperature: 0.3, maxTokens: 2400 });
-      const qs = parseQuestionBlocks(raw);
-      if (qs.some(isQuestion)) gen = { questions: qs };
-      else {
+    // 근거 문장이 문서에 있는 질문만 쓴다. 조금 바꿔 옮긴 근거는 문서의 실제 문장으로 바로잡는다.
+    // 목표 개수보다 적으면 한 번 더 만들어 채운다 (최대 3번 호출)
+    const normText = norm(body);
+    const sents = sentencesOf(bySection ? picked.map((x) => x.text).join("\n") + "\n" + body : body);
+    const target = n;
+    const drafts = [];
+    const seenQ = new Set();
+    let parsed = false;
+    for (let round = 0; round < 3 && drafts.length < target; round++) {
+      const raw = await chat(sys, P.generateUser(title, docText, bySection ? n : n + 1), { temperature: round ? 0.5 : 0.3, maxTokens: 2400 });
+      let qs = parseQuestionBlocks(raw);
+      if (!qs.some(isQuestion)) {
         const j = extractJson(raw); // 형식을 어기고 JSON 으로 낸 경우
-        if (j && Array.isArray(j.questions) && j.questions.some(isQuestion)) gen = j;
+        qs = j && Array.isArray(j.questions) ? j.questions : [];
+      }
+      if (!qs.some(isQuestion)) continue;
+      parsed = true;
+      for (const x of qs.filter(isQuestion)) {
+        let evidence = str(x.evidence);
+        if (!grounded(evidence, normText)) evidence = repairEvidence(evidence || str(x.rubric), sents);
+        if (!evidence) continue;
+        const key = norm(x.scenario);
+        if (seenQ.has(key)) continue;
+        seenQ.add(key);
+        drafts.push({
+          concept: str(x.concept), scenario: str(x.scenario), rubric: str(x.rubric), evidence,
+          section: bySection ? picked[Number.parseInt(x.section, 10) - 1]?.title || null : null,
+        });
       }
     }
-    if (!gen) throw new SphinxError("bad_output", "LLM did not return questions in the expected format");
-    // 근거 문장이 문서에 없는 질문은 버린다 (문서 밖 내용으로 만든 질문을 걸러낸다)
-    const normText = norm(body);
-    const drafts = gen.questions.filter(isQuestion).map((x) => ({
-      concept: str(x.concept), scenario: str(x.scenario), rubric: str(x.rubric), evidence: str(x.evidence),
-      section: bySection ? picked[Number.parseInt(x.section, 10) - 1]?.title || null : null,
-    })).filter((x) => grounded(x.evidence, normText));
+    if (!parsed) throw new SphinxError("bad_output", "LLM did not return questions in the expected format");
     if (!drafts.length) throw new SphinxError("no_questions", "No question was grounded in the document");
 
     const list = drafts.map((x, i) => `[${i}] 개념: ${x.concept}\n질문: ${x.scenario}\nrubric: ${x.rubric}\nevidence: ${x.evidence}`).join("\n\n");
@@ -95,6 +129,15 @@ export function createSphinx({ llm, locale = "ko", focus = "", fetch: fetchFn } 
       const x = Number.isInteger(i) ? drafts[i] : null;
       const key = x?.concept.toLowerCase();
       if (!x || seen.has(key) || questions.length >= n) continue;
+      seen.add(key);
+      questions.push({ id: newId(), ...x });
+    }
+    // 검수가 너무 많이 뺐으면 남은 초안으로 최소 개수(3개, 목표가 그보다 적으면 목표)를 채운다
+    const minCount = Math.min(3, n);
+    for (const x of drafts) {
+      if (questions.length >= minCount) break;
+      const key = x.concept.toLowerCase();
+      if (seen.has(key)) continue;
       seen.add(key);
       questions.push({ id: newId(), ...x });
     }

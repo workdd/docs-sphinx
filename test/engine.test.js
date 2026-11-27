@@ -4,17 +4,23 @@ import { createSphinx, extractJson, SphinxError, PROMPT_VER } from "../src/index
 
 const LONG = "The cache is invalidated on every write because readers must never see stale prices. ".repeat(10);
 
-// Fake OpenAI-compatible endpoint that answers from a queue of message contents.
+// Fake OpenAI-compatible endpoint. Review calls ("검수자") take replies that start with {"keep"; every other
+// call takes the rest in order. An empty generation queue answers with no questions.
 function fakeFetch(replies) {
   const calls = [];
+  const review = replies.filter((r) => typeof r === "string" && r.startsWith('{"keep"'));
+  const rest = replies.filter((r) => !(typeof r === "string" && r.startsWith('{"keep"')));
   const fn = async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body) });
-    const next = replies.shift();
-    if (next === undefined) throw new Error("unexpected LLM call");
+    const body = JSON.parse(init.body);
+    calls.push({ url, body });
+    const isReview = body.messages[0].content.includes("검수자");
+    const next = isReview ? review.shift() : rest.shift();
+    if (next === undefined && isReview) throw new Error("unexpected review call");
     if (next instanceof Response) return next;
-    return Response.json({ choices: [{ message: { content: next } }] });
+    return Response.json({ choices: [{ message: { content: next ?? "" } }] });
   };
   fn.calls = calls;
+  fn.review = () => calls.find((c) => c.body.messages[0].content.includes("검수자"));
   return fn;
 }
 
@@ -51,20 +57,21 @@ test("generate runs a review pass, drops duplicate concepts, caps the count", as
   assert.equal(out.questions.length, 3);
   assert.deepEqual(out.questions.map((x) => x.concept), ["cache", "locking", "ttl"]);
   for (const x of out.questions) assert.ok(x.id && x.scenario && x.rubric && x.evidence);
-  assert.equal(fetch.calls.length, 2);
+  assert.equal(fetch.calls.length, 2); // enough drafts on the first round: no extra generation
   assert.equal(fetch.calls[0].url, "http://localhost:8000/v1/chat/completions");
   assert.equal(fetch.calls[0].body.model, "my-model");
   assert.deepEqual(fetch.calls[0].body.stop, ["<|stop|>"]);
   assert.match(fetch.calls[0].body.messages[1].content, /Cache design/);
   // the review call sees the numbered questions
-  assert.match(fetch.calls[1].body.messages[1].content, /\[0\]/);
+  assert.match(fetch.review().body.messages[1].content, /\[0\]/);
 });
 
 test("generate keeps only what the review pass keeps", async () => {
   const gen = JSON.stringify({ questions: [q("a"), q("b"), q("c")] });
   const { sphinx } = make([gen, '{"keep":[2]}']);
   const out = await sphinx.generate({ title: "t", text: LONG });
-  assert.deepEqual(out.questions.map((x) => x.concept), ["c"]);
+  // review order first, then filled from the remaining drafts up to 3
+  assert.deepEqual(out.questions.map((x) => x.concept), ["c", "a", "b"]);
 });
 
 test("generate follows the review order and drops questions whose evidence is not in the text", async () => {
@@ -73,7 +80,7 @@ test("generate follows the review order and drops questions whose evidence is no
   const out = await sphinx.generate({ title: "t", text: LONG });
   // the review only sees grounded drafts: a, b, spaced -> indices 0,1,2; keep [2,0,1] puts spaced first
   assert.deepEqual(out.questions.map((x) => x.concept), ["spaced", "a", "b"]);
-  assert.doesNotMatch(fetch.calls[1].body.messages[1].content, /made-up/);
+  assert.doesNotMatch(fetch.review().body.messages[1].content, /made-up/);
 });
 
 test("grounded accepts small spacing and punctuation changes but not new sentences", async () => {
@@ -89,7 +96,7 @@ test("focus is injected into generate and review prompts", async () => {
   const s = createSphinx({ llm: { url: "http://x", model: "m" }, focus: "ML 엔지니어 관점", fetch });
   await s.generate({ title: "t", text: LONG });
   assert.match(fetch.calls[0].body.messages[0].content, /관점: ML 엔지니어 관점/);
-  assert.match(fetch.calls[1].body.messages[0].content, /관점: ML 엔지니어 관점/);
+  assert.match(fetch.review().body.messages[0].content, /관점: ML 엔지니어 관점/);
   assert.doesNotMatch(fetch.calls[0].body.messages[0].content, /\{FOCUS\}/);
 });
 
@@ -105,12 +112,29 @@ test("generate retries once on unusable output", async () => {
   const { sphinx, fetch } = make(["{not json", gen, '{"keep":[0]}']);
   const out = await sphinx.generate({ title: "t", text: LONG });
   assert.equal(out.questions.length, 1);
-  assert.equal(fetch.calls.length, 3);
+  // broken reply, one usable round, one more round to top up (empty), then review
+  assert.equal(fetch.calls.length, 4);
 });
 
-test("generate fails with no_questions when the review keeps nothing", async () => {
+test("generate still returns grounded drafts when the review keeps nothing", async () => {
   const { sphinx } = make([JSON.stringify({ questions: [q("a")] }), '{"keep":[]}']);
+  const out = await sphinx.generate({ title: "t", text: LONG });
+  assert.deepEqual(out.questions.map((x) => x.concept), ["a"]);
+});
+
+test("generate fails with no_questions when no evidence can be found in the document", async () => {
+  const off = (c) => q(c, 0, "quantum computing changes cryptography forever");
+  const { sphinx } = make([JSON.stringify({ questions: [off("a")] }), JSON.stringify({ questions: [off("b")] }), JSON.stringify({ questions: [off("c")] })]);
   await assert.rejects(sphinx.generate({ title: "t", text: LONG }), (e) => e instanceof SphinxError && e.code === "no_questions");
+});
+
+test("paraphrased evidence is replaced by the closest real sentence, and short rounds are topped up", async () => {
+  const para = q("cache", 0, "readers must not ever see stale price values");
+  const { sphinx, fetch } = make([JSON.stringify({ questions: [para] }), JSON.stringify({ questions: [q("ttl"), q("lock")] }), '{"keep":[0,1,2]}']);
+  const out = await sphinx.generate({ title: "t", text: LONG, maxQuestions: 3 });
+  assert.deepEqual(out.questions.map((x) => x.concept), ["cache", "ttl", "lock"]);
+  assert.match(out.questions[0].evidence, /^The cache is invalidated on every write because readers must never see stale prices\.$/);
+  assert.equal(fetch.calls.filter((c) => !c.body.messages[0].content.includes("검수자")).length, 2);
 });
 
 test("generate fails with bad_output after two broken replies", async () => {
