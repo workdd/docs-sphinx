@@ -5,7 +5,7 @@ import { PROMPTS } from "./prompts.js";
 export { extractJson, SphinxError };
 
 // Bump when prompts change so callers can tell stored results apart.
-export const PROMPT_VER = 1;
+export const PROMPT_VER = 2;
 
 const MIN_TEXT = 200; // below this there is nothing to reason about
 const MAX_TEXT = 24_000;

@@ -18,7 +18,7 @@ The check is open-book on purpose. A scenario question is hard to answer by sear
 ## Install
 
 ```bash
-npm install github:workdd/docs-sphinx#v0.1.0
+npm install github:workdd/docs-sphinx#v0.1.1
 ```
 
 Requires Node 22+ or any runtime with `fetch` and `AbortSignal.timeout` (Cloudflare Workers works).
