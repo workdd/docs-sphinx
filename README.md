@@ -8,10 +8,11 @@ Inspired by [Sphinx](https://github.com/parthh01/sphinx), which does the same fo
 
 ## How it works
 
-1. **Generate**: the model finds the document's main claims and causal links, changes one premise, and asks what follows. Recall questions ("what was the value in section 3?") are not allowed.
-2. **Review**: a second call drops recall questions, questions whose rubric goes beyond the document, and duplicate concepts.
-3. **Grade**: the author's answer and reason are checked against the rubric and the quoted evidence.
-4. **Follow up** (optional): on a wrong answer, ask the same concept again in a new scenario.
+1. **Generate**: easy questions whose answers the document states: why a method was chosen, what a step is for, what a metric means, what problem a design prevents. No detail questions (counts, values, column names) and no hypotheticals the document doesn't cover. Output is a line format (`C:`, `Q:`, `R:`, `E:`) because quotes copied from documents break JSON from small models.
+2. **Ground**: each question carries a verbatim evidence sentence. Questions whose evidence is not actually in the document are dropped in code.
+3. **Review**: a second call drops detail, listing and duplicate questions and puts "why" questions first.
+4. **Grade**: the author's answer and reason are checked against the rubric and the quoted evidence.
+5. **Follow up** (optional): on a wrong answer, ask the same concept again in a new scenario.
 
 Grading calls are independent, so grade all answers at once with `Promise.all`. With a 14B model on one GPU, five parallel grades took about 9 seconds in our test.
 
@@ -20,7 +21,7 @@ The check is open-book on purpose. A scenario question is hard to answer by sear
 ## Install
 
 ```bash
-npm install github:workdd/docs-sphinx#v0.2.0
+npm install github:workdd/docs-sphinx#v0.3.0
 ```
 
 Requires Node 22+ or any runtime with `fetch` and `AbortSignal.timeout` (Cloudflare Workers works).
@@ -38,6 +39,7 @@ const sphinx = createSphinx({
     headers: {},                       // e.g. { authorization: "Bearer ..." }
     timeoutMs: 180000,
   },
+  focus: "Ask what an ML engineer should know: why this method, what each step is for, what the metrics mean", // optional
 });
 
 const { questions, skipped } = await sphinx.generate({ title, text, maxQuestions: 3 });

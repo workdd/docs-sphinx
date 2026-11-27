@@ -1,11 +1,12 @@
 // docs-sphinx: ask authors scenario questions about their own documents and grade the answers.
 import { chatClient, chatJson, extractJson, SphinxError } from "./llm.js";
+import { parseQuestionBlocks } from "./blocks.js";
 import { PROMPTS } from "./prompts.js";
 
-export { extractJson, SphinxError };
+export { extractJson, parseQuestionBlocks, SphinxError };
 
 // Bump when prompts change so callers can tell stored results apart.
-export const PROMPT_VER = 3;
+export const PROMPT_VER = 5;
 
 const MIN_TEXT = 200; // below this there is nothing to reason about
 const MAX_TEXT = 24_000;
@@ -14,14 +15,31 @@ const str = (v) => (typeof v === "string" ? v.trim() : "");
 const isQuestion = (x) => x && str(x.concept) && str(x.scenario) && str(x.rubric);
 const newId = () => Math.random().toString(36).slice(2, 10);
 
+// 공백과 문장부호를 빼고 비교한다. 작은 모델은 띄어쓰기나 기호를 조금씩 바꿔 옮긴다
+const norm = (s) => String(s).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+
+// evidence 가 문서에 실제로 있는 문장인지 본다: 그대로 있거나, 6글자 조각의 70% 이상이 문서에 있으면 인정
+export function grounded(evidence, text) {
+  const e = norm(evidence);
+  if (e.length < 8) return false;
+  const t = typeof text === "string" ? norm(text) : text;
+  if (t.includes(e)) return true;
+  let hit = 0, total = 0;
+  for (let i = 0; i + 6 <= e.length; i += 3) { total++; if (t.includes(e.slice(i, i + 6))) hit++; }
+  return total > 0 && hit / total >= 0.7;
+}
+
 /**
  * @param {{ llm: { url: string, model: string, extraBody?: object, headers?: object, timeoutMs?: number },
  *           locale?: "ko", fetch?: typeof fetch }} options
  */
-export function createSphinx({ llm, locale = "ko", fetch: fetchFn } = {}) {
+export function createSphinx({ llm, locale = "ko", focus = "", fetch: fetchFn } = {}) {
   if (!llm?.url || !llm?.model) throw new TypeError("llm.url and llm.model are required");
-  const P = PROMPTS[locale];
-  if (!P) throw new TypeError(`unsupported locale: ${locale}`);
+  const base = PROMPTS[locale];
+  if (!base) throw new TypeError(`unsupported locale: ${locale}`);
+  // focus: 질문 관점 (예: "ML 엔지니어가 알아야 할 설계 판단을 묻는다")
+  const focusLine = focus ? `관점: ${focus}\n` : "";
+  const P = { ...base, generate: base.generate.replace("{FOCUS}", focusLine), review: base.review.replace("{FOCUS}", focusLine) };
   const chat = chatClient(llm, fetchFn);
 
   async function generate({ title = "", text, maxQuestions = 3 }) {
@@ -29,26 +47,38 @@ export function createSphinx({ llm, locale = "ko", fetch: fetchFn } = {}) {
     if (body.length < MIN_TEXT) return { questions: [], skipped: "too_short" };
     const n = Math.max(1, Math.min(maxQuestions, 5));
 
-    const gen = await chatJson(chat, P.generate, P.generateUser(title, body.slice(0, MAX_TEXT), n),
-      { temperature: 0.3, maxTokens: 3000 },
-      (o) => Array.isArray(o.questions) && o.questions.some(isQuestion));
+    // 질문 생성은 JSON 대신 줄 단위 형식으로 받는다. 근거 문장을 옮기다 문서 속 큰따옴표가 JSON 을 깨뜨리기 때문이다
+    let gen = null;
+    for (let attempt = 0; attempt < 2 && !gen; attempt++) {
+      const raw = await chat(P.generate, P.generateUser(title, body.slice(0, MAX_TEXT), n), { temperature: 0.3, maxTokens: 2000 });
+      const qs = parseQuestionBlocks(raw);
+      if (qs.some(isQuestion)) gen = { questions: qs };
+      else {
+        const j = extractJson(raw); // 형식을 어기고 JSON 으로 낸 경우
+        if (j && Array.isArray(j.questions) && j.questions.some(isQuestion)) gen = j;
+      }
+    }
+    if (!gen) throw new SphinxError("bad_output", "LLM did not return questions in the expected format");
+    // 근거 문장이 문서에 없는 질문은 버린다 (문서 밖 내용으로 만든 질문을 걸러낸다)
+    const normText = norm(body);
     const drafts = gen.questions.filter(isQuestion).map((x) => ({
       concept: str(x.concept), scenario: str(x.scenario), rubric: str(x.rubric), evidence: str(x.evidence),
-    }));
+    })).filter((x) => grounded(x.evidence, normText));
+    if (!drafts.length) throw new SphinxError("no_questions", "No question was grounded in the document");
 
     const list = drafts.map((x, i) => `[${i}] 개념: ${x.concept}\n질문: ${x.scenario}\nrubric: ${x.rubric}\nevidence: ${x.evidence}`).join("\n\n");
     const review = await chatJson(chat, P.review, P.reviewUser(title, list), { maxTokens: 300 },
       (o) => Array.isArray(o.keep));
-    const keep = new Set(review.keep.filter((i) => Number.isInteger(i)));
-
+    // 검수가 고른 순서(중요한 것부터)대로 담는다
     const seen = new Set();
     const questions = [];
-    drafts.forEach((x, i) => {
-      const key = x.concept.toLowerCase();
-      if (!keep.has(i) || seen.has(key) || questions.length >= n) return;
+    for (const i of review.keep) {
+      const x = Number.isInteger(i) ? drafts[i] : null;
+      const key = x?.concept.toLowerCase();
+      if (!x || seen.has(key) || questions.length >= n) continue;
       seen.add(key);
       questions.push({ id: newId(), ...x });
-    });
+    }
     if (!questions.length) throw new SphinxError("no_questions", "No usable questions survived review");
     return { questions, skipped: null };
   }

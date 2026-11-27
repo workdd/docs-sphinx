@@ -1,6 +1,6 @@
 {
   "name": "docs-sphinx",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Ask document authors scenario questions about their own docs and grade the answers with an LLM",
   "type": "module",
   "exports": "./src/index.js",
