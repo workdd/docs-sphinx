@@ -1,0 +1,11 @@
+{
+  "name": "docs-sphinx",
+  "version": "0.1.0",
+  "description": "Ask document authors scenario questions about their own docs and grade the answers with an LLM",
+  "type": "module",
+  "exports": "./src/index.js",
+  "files": ["src"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "license": "MIT"
+}
