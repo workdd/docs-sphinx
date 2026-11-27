@@ -1,12 +1,13 @@
 // docs-sphinx: ask authors scenario questions about their own documents and grade the answers.
 import { chatClient, chatJson, extractJson, SphinxError } from "./llm.js";
 import { parseQuestionBlocks } from "./blocks.js";
+import { sectionsFromHtml, sectionsFromMarkdown } from "./sections.js";
 import { PROMPTS } from "./prompts.js";
 
-export { extractJson, parseQuestionBlocks, SphinxError };
+export { extractJson, parseQuestionBlocks, sectionsFromHtml, sectionsFromMarkdown, SphinxError };
 
 // Bump when prompts change so callers can tell stored results apart.
-export const PROMPT_VER = 5;
+export const PROMPT_VER = 6;
 
 const MIN_TEXT = 200; // below this there is nothing to reason about
 const MAX_TEXT = 24_000;
@@ -40,17 +41,33 @@ export function createSphinx({ llm, locale = "ko", focus = "", fetch: fetchFn } 
   // focus: 질문 관점 (예: "ML 엔지니어가 알아야 할 설계 판단을 묻는다")
   const focusLine = focus ? `관점: ${focus}\n` : "";
   const P = { ...base, generate: base.generate.replace("{FOCUS}", focusLine), review: base.review.replace("{FOCUS}", focusLine) };
+  const MAX_SECTIONS = 7;
   const chat = chatClient(llm, fetchFn);
 
-  async function generate({ title = "", text, maxQuestions = 3 }) {
+  // sections: [{ title, text }] 를 주면 절마다 질문 하나 (최대 7개, 넘으면 긴 절부터, 순서는 문서 순서)
+  async function generate({ title = "", text, sections = null, maxQuestions = 3 }) {
     const body = str(text);
     if (body.length < MIN_TEXT) return { questions: [], skipped: "too_short" };
-    const n = Math.max(1, Math.min(maxQuestions, 5));
+    let picked = Array.isArray(sections)
+      ? sections.map((x, i) => ({ i, title: str(x.title), text: str(x.text) })).filter((x) => x.text.length >= 80)
+      : [];
+    if (picked.length > MAX_SECTIONS) {
+      const keep = new Set([...picked].sort((a, b) => b.text.length - a.text.length).slice(0, MAX_SECTIONS).map((x) => x.i));
+      picked = picked.filter((x) => keep.has(x.i));
+    }
+    const bySection = picked.length >= 3;
+    const n = bySection ? picked.length : Math.max(1, Math.min(maxQuestions, 5));
+    let docText = body.slice(0, MAX_TEXT);
+    if (bySection) {
+      const per = Math.floor(MAX_TEXT / picked.length);
+      docText = picked.map((x, k) => `[절 ${k + 1}] ${x.title}\n${x.text.slice(0, per)}`).join("\n\n");
+    }
+    const sys = P.generate.replace("{SECTION_RULE}", bySection ? P.sectionRule : P.wholeRule);
 
     // 질문 생성은 JSON 대신 줄 단위 형식으로 받는다. 근거 문장을 옮기다 문서 속 큰따옴표가 JSON 을 깨뜨리기 때문이다
     let gen = null;
     for (let attempt = 0; attempt < 2 && !gen; attempt++) {
-      const raw = await chat(P.generate, P.generateUser(title, body.slice(0, MAX_TEXT), n), { temperature: 0.3, maxTokens: 2000 });
+      const raw = await chat(sys, P.generateUser(title, docText, bySection ? n : n + 1), { temperature: 0.3, maxTokens: 2400 });
       const qs = parseQuestionBlocks(raw);
       if (qs.some(isQuestion)) gen = { questions: qs };
       else {
@@ -63,16 +80,18 @@ export function createSphinx({ llm, locale = "ko", focus = "", fetch: fetchFn } 
     const normText = norm(body);
     const drafts = gen.questions.filter(isQuestion).map((x) => ({
       concept: str(x.concept), scenario: str(x.scenario), rubric: str(x.rubric), evidence: str(x.evidence),
+      section: bySection ? picked[Number.parseInt(x.section, 10) - 1]?.title || null : null,
     })).filter((x) => grounded(x.evidence, normText));
     if (!drafts.length) throw new SphinxError("no_questions", "No question was grounded in the document");
 
     const list = drafts.map((x, i) => `[${i}] 개념: ${x.concept}\n질문: ${x.scenario}\nrubric: ${x.rubric}\nevidence: ${x.evidence}`).join("\n\n");
     const review = await chatJson(chat, P.review, P.reviewUser(title, list), { maxTokens: 300 },
       (o) => Array.isArray(o.keep));
-    // 검수가 고른 순서(중요한 것부터)대로 담는다
+    // 검수가 고른 순서(중요한 것부터)대로 담는다. 절 모드는 문서 순서를 지킨다
+    const order = bySection ? [...review.keep].filter(Number.isInteger).sort((a, b) => a - b) : review.keep;
     const seen = new Set();
     const questions = [];
-    for (const i of review.keep) {
+    for (const i of order) {
       const x = Number.isInteger(i) ? drafts[i] : null;
       const key = x?.concept.toLowerCase();
       if (!x || seen.has(key) || questions.length >= n) continue;

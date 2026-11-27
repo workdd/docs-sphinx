@@ -8,7 +8,7 @@ Inspired by [Sphinx](https://github.com/parthh01/sphinx), which does the same fo
 
 ## How it works
 
-1. **Generate**: easy questions whose answers the document states: why a method was chosen, what a step is for, what a metric means, what problem a design prevents. No detail questions (counts, values, column names) and no hypotheticals the document doesn't cover. Output is a line format (`C:`, `Q:`, `R:`, `E:`) because quotes copied from documents break JSON from small models.
+1. **Generate**: one question per section of the table of contents, each tied to the document's main topic (no side details). Questions ask about things the document states: why a method was chosen, what a step is for, what a metric means, what problem a design prevents. No detail questions (counts, values, column names) and no hypotheticals the document doesn't cover. Output is a line format (`C:`, `Q:`, `R:`, `E:`) because quotes copied from documents break JSON from small models.
 2. **Ground**: each question carries a verbatim evidence sentence. Questions whose evidence is not actually in the document are dropped in code.
 3. **Review**: a second call drops detail, listing and duplicate questions and puts "why" questions first.
 4. **Grade**: the author's answer and reason are checked against the rubric and the quoted evidence.
@@ -21,7 +21,7 @@ The check is open-book on purpose. A scenario question is hard to answer by sear
 ## Install
 
 ```bash
-npm install github:workdd/docs-sphinx#v0.3.0
+npm install github:workdd/docs-sphinx#v0.4.0
 ```
 
 Requires Node 22+ or any runtime with `fetch` and `AbortSignal.timeout` (Cloudflare Workers works).
@@ -42,7 +42,10 @@ const sphinx = createSphinx({
   focus: "Ask what an ML engineer should know: why this method, what each step is for, what the metrics mean", // optional
 });
 
-const { questions, skipped } = await sphinx.generate({ title, text, maxQuestions: 3 });
+// one question per section when the document has 3+ headings (max 7), otherwise up to maxQuestions
+import { sectionsFromHtml, sectionsFromMarkdown } from "docs-sphinx";
+const sections = sectionsFromHtml(html); // or sectionsFromMarkdown(md)
+const { questions, skipped } = await sphinx.generate({ title, text, sections, maxQuestions: 3 });
 // questions: [{ id, concept, scenario, rubric, evidence }]
 // skipped: null | "too_short"
 
