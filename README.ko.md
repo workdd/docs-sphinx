@@ -18,7 +18,7 @@ docs-sphinx 는 문서 작성자에게 그 문서에 대한 **시나리오 질�
 ## 설치와 사용
 
 ```bash
-npm install github:workdd/docs-sphinx#v0.1.1
+npm install github:workdd/docs-sphinx#v0.2.0
 ```
 
 사용법은 [README.md](README.md) 의 Usage 절과 같습니다. `rubric` 과 `evidence` 는 서버에만 두고, 작성자에게는 `scenario` 와 `feedback` 만 보여 주세요.

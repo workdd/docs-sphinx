@@ -11,14 +11,16 @@ Inspired by [Sphinx](https://github.com/parthh01/sphinx), which does the same fo
 1. **Generate**: the model finds the document's main claims and causal links, changes one premise, and asks what follows. Recall questions ("what was the value in section 3?") are not allowed.
 2. **Review**: a second call drops recall questions, questions whose rubric goes beyond the document, and duplicate concepts.
 3. **Grade**: the author's answer and reason are checked against the rubric and the quoted evidence.
-4. **Follow up**: on a wrong answer, ask the same concept again in a new scenario.
+4. **Follow up** (optional): on a wrong answer, ask the same concept again in a new scenario.
+
+Grading calls are independent, so grade all answers at once with `Promise.all`. With a 14B model on one GPU, five parallel grades took about 9 seconds in our test.
 
 The check is open-book on purpose. A scenario question is hard to answer by searching the text if you don't understand it.
 
 ## Install
 
 ```bash
-npm install github:workdd/docs-sphinx#v0.1.1
+npm install github:workdd/docs-sphinx#v0.2.0
 ```
 
 Requires Node 22+ or any runtime with `fetch` and `AbortSignal.timeout` (Cloudflare Workers works).

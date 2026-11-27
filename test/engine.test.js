@@ -26,7 +26,7 @@ const make = (replies, opts = {}) => {
 };
 
 test("PROMPT_VER is exported", () => {
-  assert.equal(PROMPT_VER, 2);
+  assert.equal(PROMPT_VER, 3);
 });
 
 test("extractJson reads the first complete object only", () => {

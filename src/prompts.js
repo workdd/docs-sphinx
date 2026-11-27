@@ -39,7 +39,7 @@ JSON 만 출력: {"keep":[번호, ...]}`,
 채점 기준(rubric)과 근거 구절(evidence)에 비추어 답의 핵심이 맞는지 판정한다.
 - 표현이 달라도 핵심 인과가 맞으면 pass
 - 핵심이 틀렸거나, 질문에 답하지 않고 일반론만 말하거나, 근거 없이 결론만 말하면 fail
-feedback 은 작성자에게 보여 줄 한두 문장이다. fail 이면 무엇을 놓쳤는지 알려 주되 정답 문장을 그대로 주지 않는다.
+feedback 은 작성자에게 보여 줄 한 문장(60자 이내)이다. fail 이면 무엇을 놓쳤는지 짚되 정답 문장을 그대로 주지 않는다.
 JSON 만 출력: {"verdict":"pass"|"fail","feedback":"..."}`,
     gradeUser: (q, answer, reason) =>
       `질문: ${q.scenario}\nrubric: ${q.rubric}\nevidence: ${q.evidence}\n\n작성자 답: ${answer}\n작성자가 든 이유: ${reason}`,

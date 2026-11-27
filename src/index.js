@@ -5,7 +5,7 @@ import { PROMPTS } from "./prompts.js";
 export { extractJson, SphinxError };
 
 // Bump when prompts change so callers can tell stored results apart.
-export const PROMPT_VER = 2;
+export const PROMPT_VER = 3;
 
 const MIN_TEXT = 200; // below this there is nothing to reason about
 const MAX_TEXT = 24_000;
@@ -54,7 +54,7 @@ export function createSphinx({ llm, locale = "ko", fetch: fetchFn } = {}) {
   }
 
   async function grade({ question, answer, reason = "" }) {
-    const out = await chatJson(chat, P.grade, P.gradeUser(question, str(answer), str(reason)), { maxTokens: 500 },
+    const out = await chatJson(chat, P.grade, P.gradeUser(question, str(answer), str(reason)), { maxTokens: 200 },
       (o) => o.verdict === "pass" || o.verdict === "fail");
     return { verdict: out.verdict, feedback: str(out.feedback) };
   }
